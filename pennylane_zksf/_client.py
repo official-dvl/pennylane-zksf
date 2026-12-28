@@ -14,6 +14,9 @@ from typing import Any
 import httpx
 
 DEFAULT_BASE_URL = "https://api.zksf.org"
+#: Reads of one job while waiting on it, before ConnectionLost. With the pauses
+#: between them that is about a minute of trying.
+READ_ATTEMPTS = 6
 
 
 class JobFailed(RuntimeError):
@@ -22,6 +25,21 @@ class JobFailed(RuntimeError):
 
 class JobRejected(RuntimeError):
     pass
+
+
+class ConnectionLost(RuntimeError):
+    """The connection kept dropping while waiting for a job, past every retry.
+
+    The job is unaffected: a failed read is not a failed run. Its id is on
+    ``job_id`` and in the message."""
+
+    def __init__(self, job_id: str, cause: BaseException):
+        self.job_id = job_id
+        super().__init__(
+            f"lost the connection while waiting for job {job_id} ({type(cause).__name__}). "
+            f"The job itself is unaffected: its answer will be in the console at "
+            f"app.zksf.org, under that id"
+        )
 
 
 class ServiceClient:
@@ -44,19 +62,39 @@ class ServiceClient:
         if resp.status_code == 401:
             raise PermissionError(
                 "the service rejected the token. Pass token= to qml.device(...) or "
-                "set ZKSF_TOKEN; your token is on the dashboard at app.zksf.org"
+                "set ZKSF_TOKEN; create an API key under Profile at app.zksf.org"
             )
         if resp.status_code == 402:
             raise RuntimeError(f"insufficient balance: {resp.text}")
         resp.raise_for_status()
         return resp.json()
 
+    def _read(self, job_id: str) -> dict:
+        """One read of a job being waited on, surviving a dropped connection.
+
+        A reset, a timeout or a 5xx is a failed read, not a failed job: the job
+        runs, and is billed, all the same. So it is read again. A 4xx is an answer
+        and is raised at once."""
+        delay = 1.0
+        for _ in range(READ_ATTEMPTS):
+            try:
+                resp = self._http.get(f"/jobs/{job_id}", timeout=min(self._timeout, 60.0))
+                resp.raise_for_status()
+                return resp.json()
+            except httpx.TransportError as exc:
+                last = exc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500:
+                    raise
+                last = exc
+            time.sleep(delay)
+            delay = min(delay * 2, 20.0)
+        raise ConnectionLost(job_id, last)
+
     def _wait(self, job_id: str) -> dict:
         deadline = time.monotonic() + self._timeout
         while time.monotonic() < deadline:
-            resp = self._http.get(f"/jobs/{job_id}")
-            resp.raise_for_status()
-            job = resp.json()
+            job = self._read(job_id)
             if job["status"] == "done":
                 return job
             if job["status"] == "rejected":
