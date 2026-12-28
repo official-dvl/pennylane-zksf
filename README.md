@@ -33,8 +33,9 @@ ghz()              # {'000': 512, '111': 512}
 dev.error_info()   # how far that result can be from the truth
 ```
 
-Your token is on the dashboard at [app.zksf.org](https://app.zksf.org). It can
-also come from the `ZKSF_TOKEN` environment variable.
+Your token is an API key: create one under Profile at
+[app.zksf.org](https://app.zksf.org). It can also come from the `ZKSF_TOKEN`
+environment variable.
 
 ## Why run here
 
@@ -44,11 +45,13 @@ device is for the two things it cannot do:
 - **Reach.** Stabilizer circuits at thousands of qubits, tensor networks past
   100, Pauli propagation for expectation values at ~200. An exact statevector
   stops around 30 because the memory doubles per qubit.
-- **Evidence.** Every approximate run reports a measured error bound under the
-  open [ZCC-v0.1](https://zksf.org/quantum-computing-certification/) protocol,
-  and any finished job can be exported as a certificate that anyone can check
-  with [`zcc-verify`](https://pypi.org/project/zcc-verify/) without an account
-  and without calling this service.
+- **Evidence.** An approximate run says how far it can be from the truth, under
+  the open [ZCC-v0.1](https://zksf.org/quantum-computing-certification/)
+  protocol: a convergence check, or a bound measured in the run itself. A
+  finished job can be exported as a certificate that anyone can check with
+  [`zcc-verify`](https://pypi.org/project/zcc-verify/) without an account and
+  without calling this service. Only a `noisy.cpu` run cannot: its noise is the
+  intended result.
 
 ## Engines
 
@@ -57,15 +60,43 @@ Name it to pin the choice:
 
 | engine | qubits | returns |
 |---|---|---|
-| `exact.cpu` | 30 | counts, exact |
+| `exact.cpu` | 29 | counts, exact |
 | `exact.gpu` | 32 | counts, exact |
+| `exact.tpu` | 29 | counts, exact, on a Google TPU in single precision |
 | `clifford` | 5000 | counts, exact (Clifford gates only) |
-| `mps.quimb.cpu` | 128 | counts, with a certified error bound |
-| `mps.aer.cpu` | 128 | counts, with a certified error bound |
-| `pauli.cpu` | 200 | expectation values only |
-| `noisy.cpu` | 20 | counts, with device-noise modelling |
+| `mps.quimb.cpu` | 128 | counts, with a convergence check, or a measured error bound (`certified=True`) |
+| `mps.aer.cpu` | 63 | counts, for cross-checking; no error figure |
+| `pauli.cpu` | 200 | expectation values only, with an error bound |
+| `noisy.cpu` | 29 | counts, with device-noise modelling |
 
 An oversized circuit is refused before it is submitted, not after it is billed.
+
+Any other keyword goes to the engine. This one asks for the measured bound:
+
+```python
+dev = qml.device("zksf.simulator", wires=60, shots=1000,
+                 engine="mps.quimb.cpu", certified=True, token=TOKEN)
+```
+
+### Google TPU
+
+`exact.tpu` is never chosen for you, so name it:
+
+```python
+dev = qml.device("zksf.simulator", wires=26, shots=1000,
+                 engine="exact.tpu", token=TOKEN)
+```
+
+It measures at the end of the circuit only. Single precision adds a relative
+error of order 1e-7 per gate, far below shot noise. Every request creates a
+machine of its own and deletes it afterwards, about four minutes for a small
+circuit, so the device waits up to 30 minutes here and 10 elsewhere; pass
+`timeout=` in seconds to change that. A job that outlives the wait still runs and
+is still billed.
+
+The price is $0.25 per task for the machine's first 480 seconds, start-up
+included, then $1.85 per chip-hour by the second. A sweep sent as one batch is
+one task on one machine.
 
 ### Real quantum hardware
 
@@ -110,11 +141,20 @@ waiting rather than simulating.
 ## Measurements
 
 `qml.counts`, `qml.sample`, `qml.probs` and `qml.expval` of a Pauli observable.
-One measurement per circuit.
+One measurement per circuit. Outcomes are in PennyLane's own order, first wire on
+the left, and a measurement that names its wires returns those wires.
 
 `qml.expval` needs an engine that computes expectation values, so an unpinned
 device routes those runs to `pauli.cpu`. Pinning a counts-only engine and asking
 for an expectation raises rather than returning a plausible-looking zero.
+
+### If you used 0.2.1 or earlier
+
+Those versions wrote an outcome with the wires in reverse and left idle wires
+out, ignored `wires=` on a measurement, and gave wrong values for `qml.expval` of
+X or Y, and of Z when the wires were first used out of order. From 0.3.0 the
+answers match PennyLane's own `default.qubit`. Remove any reversal you added to
+your code, and repeat the runs this affects.
 
 ## No gradients
 
